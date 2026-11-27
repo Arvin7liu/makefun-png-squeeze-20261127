@@ -12,6 +12,8 @@ node main.ts
 
 By default, the program reads `/input/iNNN/image.png` and writes `/output/iNNN/image.png`. It creates each output directory. Set `MAKEFUN_INPUT_DIR` and `MAKEFUN_OUTPUT_DIR` to use other directories.
 
+Each instance runs independently. If its compression search throws, the program writes the best completed encoding or falls back to unfiltered RGBA. If an input cannot be read or decoded, the program reports the error and continues without writing a new PNG for that instance.
+
 To run the published practice set locally, set `KIT` to the root of the extracted contest kit, then run the compressor and the kit's scorer from this repository:
 
 ```sh

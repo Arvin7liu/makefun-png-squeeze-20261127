@@ -6,6 +6,7 @@ import { inflateScanlines, paeth, readScreenshot, signature } from './png-input.
 
 const maxAnswerBytes = 4 * 1024 * 1024;
 const houseDeflate = { chunkSize: 32 * 1024, level: 9, strategy: constants.Z_DEFAULT_STRATEGY };
+const rgba = { type: 6, channels: 4 } as const;
 
 type ColourEncoding =
   | { type: 0; channels: 1; transparency?: Buffer }
@@ -274,26 +275,25 @@ function verifies(stream: Buffer, raw: Buffer) {
 }
 
 type Trial = { encoding: ColourEncoding; raw: Buffer; levelThreeSize: number; order: number };
+type BestEncoding = { encoding: ColourEncoding; size: number; stream?: Buffer };
 
-function compressScreenshot(png: Buffer) {
-  const { width, height, pixels } = readScreenshot(png);
-  const rgba = { type: 6, channels: 4 } as const;
+function searchEncodings({ width, height, pixels }: ReturnType<typeof readScreenshot>, best: BestEncoding) {
+  const consider = (encoding: ColourEncoding, stream: Buffer) => {
+    const size = stream.length + sideChunkSize(encoding);
+    if (size < best.size) {
+      best.size = size;
+      best.encoding = encoding;
+      best.stream = stream;
+    }
+  };
+
   const forms = colourForms(pixels);
   // Start with the house's exact settings. Every replacement must shrink the
   // complete PNG, including any palette or transparency chunk it adds.
   const rgbaFilters = forms.some(form => form.type === 6) ? filterRows(pixels, 4, width, height) : undefined;
   const baselineRaw = rgbaFilters?.[4] ?? filterRows(pixels, 4, width, height, true)[0];
-  let bestEncoding: ColourEncoding = rgba;
-  let bestStream: Buffer = deflateSync(baselineRaw, houseDeflate);
-  let bestSize = bestStream.length;
-  const consider = (encoding: ColourEncoding, stream: Buffer) => {
-    const size = stream.length + sideChunkSize(encoding);
-    if (size < bestSize) {
-      bestSize = size;
-      bestEncoding = encoding;
-      bestStream = stream;
-    }
-  };
+  const baseline = deflateSync(baselineRaw, houseDeflate);
+  consider(rgba, baseline);
 
   const trials: Trial[] = [];
   let order = 0;
@@ -345,12 +345,36 @@ function compressScreenshot(png: Buffer) {
     if (work.remaining < raw.length) continue;
     const dense = levelThreeSize > raw.length * (encoding.channels === 1 ? 0.15 : 0.10);
     const optimized = optimizedDeflate(raw, width * encoding.channels + 1, encoding.channels,
-      bestStream.length, work, dense);
-    if (optimized.length + sideChunkSize(encoding) < bestSize && verifies(optimized, raw)) {
+      (best.stream ?? baseline).length, work, dense);
+    if (optimized.length + sideChunkSize(encoding) < best.size && verifies(optimized, raw)) {
       consider(encoding, optimized);
     }
   }
-  const answer = packPng(width, height, bestEncoding, bestStream);
+}
+
+function plainRgba(pixels: Buffer, width: number, height: number) {
+  const stride = width * 4;
+  const raw = Buffer.allocUnsafe((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * (stride + 1);
+    raw[row] = 0;
+    pixels.copy(raw, row + 1, y * stride, (y + 1) * stride);
+  }
+  return deflateSync(raw, { level: 0 });
+}
+
+function compressScreenshot(png: Buffer, id: string) {
+  const screenshot = readScreenshot(png);
+  const { width, height, pixels } = screenshot;
+  const best: BestEncoding = { encoding: rgba, size: Infinity };
+  try {
+    searchEncodings(screenshot, best);
+  } catch (error) {
+    const fallback = best.stream ? 'best completed encoding' : 'unfiltered RGBA';
+    console.error(`${id}: compression search stopped, using ${fallback}`, error);
+  }
+
+  const answer = packPng(width, height, best.encoding, best.stream ?? plainRgba(pixels, width, height));
   if (answer.length > maxAnswerBytes) throw new Error('The PNG exceeds the contest answer limit');
   return answer;
 }
@@ -363,7 +387,11 @@ const ids = readdirSync(input, { withFileTypes: true })
   .sort();
 for (const id of ids) {
   const directory = join(output, id);
-  const encoded = compressScreenshot(readFileSync(join(input, id, 'image.png')));
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, 'image.png'), encoded);
+  try {
+    mkdirSync(directory, { recursive: true });
+    const encoded = compressScreenshot(readFileSync(join(input, id, 'image.png')), id);
+    writeFileSync(join(directory, 'image.png'), encoded);
+  } catch (error) {
+    console.error(`${id}: could not write an answer`, error);
+  }
 }
