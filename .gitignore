@@ -1,0 +1,14 @@
+# Local runs and generated fixtures
+/out/
+/output/
+/scores/
+/scratch/
+/tmp/
+/fixtures/
+*.png
+scores.json
+checks.json
+
+# Local tooling
+node_modules/
+*.tsbuildinfo
